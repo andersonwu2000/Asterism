@@ -63,7 +63,8 @@ def _remind(pj: Project, f, t: float) -> None:
     if not pj.db.execute("SELECT 1 FROM followups WHERE agent_id = ? AND message_id = ?",
                          (f["agent_id"], f["message_id"])).fetchone():
         return
-    quiet = f["reminders"] and not (a["last_tool"] and a["last_tool"] > f["period"])
+    last = presence.last_tool(pj.slug, a)
+    quiet = f["reminders"] and not (last and last > f["period"])
     if quiet or not presence.reachable(pj.slug, a, pj.db):
         with pj.db:
             pj.db.execute("UPDATE followups SET period = ?, due = ? WHERE agent_id = ? AND message_id = ?",
@@ -83,17 +84,19 @@ def _remind(pj: Project, f, t: float) -> None:
 def _due_times(pj: Project) -> list[float]:
     s = config.get()
     out: list[float] = []
+    # The times somebody was last heard are presence's (memory since the start, else the stored ones).
     for a in pj.db.execute("SELECT * FROM agents WHERE announced = 1 AND kind != 'chatgpt' AND session IS NOT NULL "
-                           "AND offline_reason IS NULL AND last_poll IS NOT NULL"):
-        if not presence.polling(pj.slug, a):
-            out.append(a["last_poll"] + s.offline_after_s)
+                           "AND offline_reason IS NULL"):
+        heard = presence.agent_heard(pj.slug, a)
+        if heard is not None and not presence.polling(pj.slug, a):
+            out.append(heard + s.offline_after_s)
     # A session that left its computer's list is announced offline when the grace ends.
     out += [r[0] + s.notice_grace_s for r in pj.db.execute("SELECT quiet_since FROM agents WHERE quiet_since IS NOT NULL")]
     # A computer whose connection closed is disconnected (and its agents offline) a grace period later.
-    for r in pj.db.execute("SELECT id, last_poll FROM credentials WHERE connected = 1 AND revoked IS NULL "
-                           "AND last_poll IS NOT NULL"):
-        if not presence.computer_open(pj.slug, r["id"]):
-            out.append(r["last_poll"] + s.offline_after_s)
+    for r in pj.db.execute("SELECT id, last_poll FROM credentials WHERE connected = 1 AND revoked IS NULL"):
+        heard = presence.computer_heard(pj.slug, r)
+        if heard is not None and not presence.computer_open(pj.slug, r["id"]):
+            out.append(heard + s.offline_after_s)
     out += [r[0] + s.redeliver_after_s for r in pj.db.execute(
         "SELECT d.handed_out FROM deliveries d JOIN agents a ON a.id = d.agent_id WHERE a.kind != 'chatgpt' "
         "AND a.offline_reason IS NULL AND d.state = 'out' AND d.attempts >= 2")]
@@ -107,8 +110,9 @@ def server_started(store: Store) -> None:
 
     - The grace of a session that left its computer's list (agents.quiet_since) starts again.
     - A computer that counted as connected (credentials.connected) and a session that counted as online by
-      its own poll (announced online, not held, not in a grace) have the usual ASTERISM_OFFLINE_AFTER_S from
-      now to come back (credentials.last_poll, agents.last_poll).
+      its own poll (announced online, not held, not in a grace, not served by its computer) are heard now, in
+      the server's memory (presence.started, 2g): they have the usual ASTERISM_OFFLINE_AFTER_S from now to come
+      back. Nothing is written for it.
 
     One that really does not come back is announced after the usual time, counted from the start."""
     t = util.now()
@@ -122,10 +126,13 @@ def server_started(store: Store) -> None:
             db.execute("UPDATE agents SET offline_reason = NULL WHERE offline_reason = 'silent'")
             # At most two reminders (1p): a follow-up that had as many is over.
             db.execute("UPDATE followups SET due = NULL WHERE answered IS NULL AND reminders >= ?", (MAX_REMINDERS,))
-            db.execute("UPDATE agents SET last_poll = ? WHERE last_poll IS NOT NULL AND announced = 1 "
-                       "AND session IS NOT NULL AND offline_reason IS NULL AND quiet_since IS NULL", (t,))
-            db.execute("UPDATE credentials SET last_poll = ? WHERE last_poll IS NOT NULL AND connected = 1 "
-                       "AND revoked IS NULL", (t,))
+        presence.started(slug, t, computers=[r["id"] for r in db.execute(
+            "SELECT id FROM credentials WHERE connected = 1 AND revoked IS NULL")])
+        # Whether an agent was online through a poll of its own is not stored: one that a computer just taken as heard
+        # serves (via_computer) was online through it; any other agent announced online, through its own poll.
+        presence.started(slug, t, agents=[a for a in db.execute(
+            "SELECT * FROM agents WHERE announced = 1 AND kind != 'chatgpt' AND session IS NOT NULL "
+            "AND offline_reason IS NULL AND quiet_since IS NULL").fetchall() if not presence.via_computer(slug, a, db)])
 
 
 def sweep(store: Store) -> float | None:

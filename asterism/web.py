@@ -24,8 +24,8 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import (accounts, agents, assets, avatars, computers, config, downloads, files, messaging, oauth, pages, projects,
-               replays, schedules, statuses, timeline, tools, upkeep, usertokens, util, writer, writes)
+from . import (accounts, agents, assets, avatars, computers, config, downloads, files, messaging, oauth, pages, presence,
+               projects, replays, schedules, statuses, timeline, tools, upkeep, usertokens, util, writer, writes)
 from .errors import ApiError, bad_request, not_signed_in
 from .i18n import LOCALES, Translator, pick_locale
 from .projects import Actor, Project
@@ -459,9 +459,10 @@ async def api_project_delete(request: Request) -> Any:
     pj, actor = member_actor(request, request.path_params["slug"])
     projects.delete_project(pj, actor, (await body_json(request)).get("confirm"))
     slug = pj.slug
-    await asyncio.sleep(0.2)            # the ended polls write their last mark and return
+    await asyncio.sleep(0.2)            # the ended polls let go of the database and return
     store().drop_project(slug)
     files.forget(slug)
+    presence.forget(slug)               # what the server held in memory of it (2g)
     return {"deleted": slug}
 
 

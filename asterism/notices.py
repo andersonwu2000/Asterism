@@ -47,8 +47,12 @@ def sync(pj: Project, agent_id: int) -> None:
             pj.db.execute("UPDATE agents SET quiet_since = NULL WHERE id = ?", (agent_id,))
     if a["announced"] is not None and bool(a["announced"]) == online:
         return
+    # What the agent leaves behind is written when it goes (2g): its last activity, as far as memory holds it.
+    held = None if online else presence.activity_held(pj.slug, a)
     with pj.db:
         pj.db.execute("UPDATE agents SET announced = ? WHERE id = ?", (int(online), agent_id))
+        if held is not None:
+            pj.db.execute("UPDATE agents SET last_active = ? WHERE id = ?", (held, agent_id))
     if a["announced"] is None:          # first look at an agent from an earlier version: nothing to announce
         return
     if online:
@@ -85,8 +89,10 @@ def settle(pj: Project, before: dict[int, bool]) -> None:
 
 
 def sync_computer(pj: Project, cred_id: int) -> None:
-    """Write the change of a computer's connection to the log, once per change. When it goes away, the
-    per-session polls of its agents (if any) are woken: deliveries go out through them from now on."""
+    """Write the change of a computer's connection to the log, once per change. When it goes away, what the server
+    held of it in memory is written (2g: when it was last heard, its quotas with their time, the last activity of each
+    of its sessions; only what memory holds, so nothing stored is overwritten with nothing after a restart) and let go
+    of, and the per-session polls of its agents (if any) are woken: deliveries go out through them from now on."""
     r = pj.db.execute("SELECT connected FROM credentials WHERE id = ?", (cred_id,)).fetchone()
     if r is None:
         return
@@ -95,6 +101,17 @@ def sync_computer(pj: Project, cred_id: int) -> None:
         return
     with pj.db:
         pj.db.execute("UPDATE credentials SET connected = ? WHERE id = ?", (int(now), cred_id))
+        if not now:
+            heard, quotas, said = presence.computer_held(pj.slug, cred_id)
+            if heard is not None:
+                pj.db.execute("UPDATE credentials SET last_poll = ? WHERE id = ?", (heard, cred_id))
+            if quotas is not None:
+                pj.db.execute("UPDATE credentials SET quotas = ?, quotas_at = ? WHERE id = ?", (*quotas, cred_id))
+            if said is not None:
+                pj.db.executemany("UPDATE computer_sessions SET active_at = ? WHERE credential_id = ? AND session = ?",
+                                  [(at, cred_id, sid) for sid, at in said.items()])
+    if not now:
+        presence.forget(pj.slug, credential=cred_id)    # the stored values are the same from now on
     util.log("computer_connected" if now else "computer_disconnected", project=pj.slug, credential=cred_id)
     if not now:
         for a in pj.db.execute("SELECT id FROM agents WHERE credential_id = ?", (cred_id,)).fetchall():

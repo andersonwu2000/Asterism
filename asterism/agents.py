@@ -60,7 +60,7 @@ def credential_caller(store: Store, slug: str, credential: str | None, session: 
                       (util.digest(credential),)).fetchone()
     if not c or not pj.db.execute("SELECT 1 FROM people WHERE person_id = ?", (c["person_id"],)).fetchone():
         raise invalid_credential()
-    touch_credential(pj, c["id"])
+    touch_credential(pj, c)
     sid = None
     if session:
         if not SESSION_RE.fullmatch(session):
@@ -70,9 +70,17 @@ def credential_caller(store: Store, slug: str, credential: str | None, session: 
                   model if model and MODEL_RE.fullmatch(model) else None)
 
 
-def touch_credential(pj: Project, cred_id: int) -> None:
-    with pj.db:
-        pj.db.execute("UPDATE credentials SET last_used = ? WHERE id = ?", (util.now(), cred_id))
+LAST_USED_EVERY_S = 3600.0         # "last used" is right to the hour
+
+
+def touch_credential(pj: Project, c: sqlite3.Row) -> None:
+    """Keep when the credential (its row) was last used. Every poll, report and tool call uses it, and none of them is
+    worth a write (2g): the time is written only when the one stored is older than LAST_USED_EVERY_S, or there is
+    none."""
+    t = util.now()
+    if c["last_used"] is None or t - c["last_used"] > LAST_USED_EVERY_S:
+        with pj.db:
+            pj.db.execute("UPDATE credentials SET last_used = ? WHERE id = ?", (t, c["id"]))
 
 
 def bound_agent(c: Caller) -> sqlite3.Row | None:
@@ -90,11 +98,6 @@ def bound_agent(c: Caller) -> sqlite3.Row | None:
     return None
 
 
-def _touch(c: Caller, agent_id: int) -> None:
-    with c.pj.db:
-        c.pj.db.execute("UPDATE agents SET last_active = ? WHERE id = ?", (util.now(), agent_id))
-
-
 # --------------------------------------------------------------------------- the three tools
 
 def whoami(c: Caller) -> dict[str, Any]:
@@ -104,7 +107,6 @@ def whoami(c: Caller) -> dict[str, Any]:
                            "groups": [], "generation": None, "project": projects.info(pj)}
     actor = Actor(c.person_id, a["id"] if a else None)
     if a:
-        _touch(c, a["id"])
         out.update(agent=a["name"], groups=[g["name"] for g in projects.groups_of(pj, "agent", a["id"])],
                    generation=a["generation"])
     else:
@@ -136,7 +138,6 @@ def register(c: Caller, name: Any, takeover: Any = False) -> dict[str, Any]:
         current = None                  # an explicit takeover is how a fenced-off session comes back
     if current is not None:
         if current["name"] == name:
-            _touch(c, current["id"])
             return _registered(pj, current, "same")
         raise conflict(f"This session is already registered as '{current['name']}'. Call leave first, then register again.")
     holder = projects.name_holder(pj, name)
@@ -224,6 +225,10 @@ def leave(c: Caller) -> dict[str, Any]:
     with c.pj.db:
         c.pj.db.execute("UPDATE agents SET session = NULL, credential_id = NULL, last_poll = NULL, last_active = ? "
                         "WHERE id = ?", (util.now(), a["id"]))
+    # Leaving is its last activity, written just now: memory lets go of its tool calls, so that neither the lists nor
+    # its being announced offline take an earlier one (a reminder waits while it is unbound, and register counts as a
+    # tool call again).
+    presence.forget(c.pj.slug, agent=a["id"])
     presence.binding_changed(c.pj.slug, a["id"])
     util.log("left", project=c.pj.slug, agent=a["name"])
     notices.sync(c.pj, a["id"])
@@ -242,16 +247,9 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
     pj, aid, sid = c.pj, a["id"], c.session
     me = messaging.agent_member(a)
     waker = asyncio.Event()
-
-    def mark() -> None:
-        with pj.db:
-            pj.db.execute("UPDATE agents SET last_poll = ?, last_active = ? WHERE id = ? AND session = ?",
-                          (util.now(), util.now(), aid, sid))
-
     if not presence.reachable(pj.slug, a, pj.db):
         messaging.drop_unheard(pj, me)
-    mark()
-    presence.opened(pj.slug, aid, sid, waker)
+    presence.opened(pj.slug, aid, sid, waker)           # heard now, in memory only (2g)
     notices.sync(pj, aid)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -289,22 +287,21 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
         for t in ends:
             t.cancel()
         presence.closed(pj.slug, aid, sid, waker)
-        mark()
 
 
 # --------------------------------------------------------------------------- messages
 
 def active(c: Caller) -> None:
     """The session called a tool (an agent endpoint other than poll and ack): the agent itself is alive.
-    That is what the reminder rule counts, and it ends a hold (`unanswered`)."""
+    That is what the reminder rule counts, and it ends a hold (`unanswered`). Its time is kept in memory
+    (presence.last_tool, presence.last_activity): a call that only reads writes nothing (2g)."""
     try:
         a = bound_agent(c)
     except ApiError:
         return                          # the endpoint itself refuses the call
     if a is None:
         return
-    with c.pj.db:
-        c.pj.db.execute("UPDATE agents SET last_tool = ? WHERE id = ?", (util.now(), a["id"]))
+    presence.tool_called(c.pj.slug, a["id"])
     if presence.held(a):
         notices.release(c.pj, a)
 
@@ -326,7 +323,6 @@ def _agent(c: Caller) -> sqlite3.Row:
     a = bound_agent(c)
     if a is None:
         raise ApiError(409, "not_registered", NOT_REGISTERED)
-    _touch(c, a["id"])
     return a
 
 

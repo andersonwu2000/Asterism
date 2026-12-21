@@ -255,7 +255,7 @@ def bearer_caller(store: Store, slug: str, authorization: str | None,
         return None, "revoked"
     if not pj.db.execute("SELECT 1 FROM people WHERE person_id = ?", (c["person_id"],)).fetchone():
         return None, "not_member"
-    touch_credential(pj, c["id"])
+    touch_credential(pj, c)
     # The header value is a ChatGPT conversation id; keep only a digest of it.
     sid = "oai:" + util.digest(session)[:32] if session else None
     return Caller(pj, c["person_id"], c["id"], sid, "chatgpt"), ""

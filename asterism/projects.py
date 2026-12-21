@@ -826,15 +826,15 @@ def status_overdue(a: sqlite3.Row, t: float | None = None) -> bool:
 
 
 def agent_view(pj: Project, a: sqlite3.Row, owners: dict[int, str] | None = None, work: bool = False) -> dict[str, Any]:
-    """An agent as the member lists give it. `work`: for people, also what it is doing (presence.work: `work`,
-    `last_active` as its session's last activity), its status (title, when it changed, overdue) and its avatar; what
-    agents read (whoami) stays without them."""
+    """An agent as the member lists give it, with `last_active` in its one meaning (presence.last_activity). `work`:
+    for people, also what it is doing (presence.work: `work`), its status (title, when it changed, overdue) and its
+    avatar; what agents read (whoami) stays without them."""
     owners = owners if owners is not None else _owners(pj)
     because = presence.offline_because(pj.slug, a, pj.db)
     view = {"name": a["name"], "owner": owners.get(a["person_id"], ""), "kind": a["kind"], "model": a["model"],
             "groups": [g["name"] for g in groups_of(pj, "agent", a["id"])],
             "online": because is None, "offline_because": because,
-            "last_active": util.iso(a["last_active"]), "generation": a["generation"]}
+            "last_active": util.iso(presence.last_activity(pj.slug, a, pj.db)), "generation": a["generation"]}
     if work:
         view.update(presence.work(pj.slug, a, pj.db, because is None))
         view["status"] = {"title": a["status_title"], "at": util.iso(a["status_at"]), "overdue": status_overdue(a)}
@@ -842,16 +842,17 @@ def agent_view(pj: Project, a: sqlite3.Row, owners: dict[int, str] | None = None
     return view
 
 
-def person_online(row: sqlite3.Row) -> bool:
+def person_online(slug: str, row: sqlite3.Row) -> bool:
     """A person is online while a page of the project is open: its last beat is recent enough."""
-    return row["last_beat"] is not None and util.now() - row["last_beat"] < config.get().person_offline_after_s
+    t = presence.last_beat(slug, row)
+    return t is not None and util.now() - t < config.get().person_offline_after_s
 
 
 def beat(pj: Project, actor: Actor) -> dict[str, Any]:
-    """An open page of the project says it is still open. Nothing is announced or logged."""
+    """An open page of the project says it is still open. Nothing is announced or logged, nor written (2g: the beat
+    is kept in memory)."""
     _person_only(actor)
-    with pj.db:
-        pj.db.execute("UPDATE people SET last_beat = ? WHERE person_id = ?", (util.now(), actor.person_id))
+    presence.beat(pj.slug, actor.person_id)
     return {"online": True}
 
 
@@ -862,7 +863,8 @@ def people_and_agents(pj: Project, work: bool = False) -> dict[str, Any]:
     for r in pj.db.execute("SELECT * FROM people ORDER BY joined, person_id"):
         acc = accounts.person(pj.accounts, r["person_id"])
         view = {"name": r["name"], "github_login": acc["github_login"] if acc else "",
-                "groups": [g["name"] for g in groups_of(pj, "person", r["person_id"])], "online": person_online(r)}
+                "groups": [g["name"] for g in groups_of(pj, "person", r["person_id"])],
+                "online": person_online(pj.slug, r)}
         if work:
             view["status"] = {"title": r["status_title"]}
             view["avatar"] = avatar(pj, "person", r["person_id"])
@@ -922,7 +924,7 @@ def my_view(pj: Project, actor: Actor) -> dict[str, Any]:
         view = credential_view(c)
         if c["kind"] == "computer":     # whether that computer's program holds its connection now
             view["connected"] = presence.computer_connected(pj.slug, c["id"], pj.db)
-            view["last_seen"] = util.iso(c["last_poll"])
+            view["last_seen"] = util.iso(presence.computer_heard(pj.slug, c))
             # The computer that writes this person's changes to the repositories' files (w3: the machine the account
             # chose), whether its program said it has git (null: not said, a program before 0.1.12), which computer
             # it is across projects and the program's version (null: not said, a program before 0.1.13).
@@ -933,8 +935,9 @@ def my_view(pj: Project, actor: Actor) -> dict[str, Any]:
             view["sessions_unbound"] = pj.db.execute(
                 "SELECT count(*) FROM computer_sessions s WHERE s.credential_id = ? AND NOT EXISTS (SELECT 1 FROM "
                 "agents a WHERE a.credential_id = s.credential_id AND a.session = s.session)", (c["id"],)).fetchone()[0]
-            if c["quotas"] is not None:  # what its program last reported (1x); only its own person sees it
-                view["quotas"] = [dict(q, at=util.iso(c["quotas_at"])) for q in json.loads(c["quotas"])]
+            quotas, quotas_at = presence.computer_quotas(pj.slug, c)
+            if quotas is not None:      # what its program last reported (1x); only its own person sees it
+                view["quotas"] = [dict(q, at=util.iso(quotas_at)) for q in json.loads(quotas)]
         creds.append(view)
     return {"agents": agents, "credentials": creds, "program": downloads.program(config.get().data)}
 
@@ -985,6 +988,7 @@ def _revoke(pj: Project, where: str, args: tuple[Any, ...]) -> None:
     for aid in bound:
         presence.binding_changed(pj.slug, aid)
     for cid in ids:                     # an open computer poll with a revoked credential ends with 401
+        presence.forget(pj.slug, credential=cid)
         presence.computer_changed(pj.slug, cid)
 
 
@@ -1025,6 +1029,7 @@ def remove_member(pj: Project, actor: Actor, name: str) -> dict[str, Any]:
         pj.db.execute("DELETE FROM people WHERE person_id = ?", (pid,))
     with pj.accounts:
         pj.accounts.execute("DELETE FROM oauth_tokens WHERE slug = ? AND person_id = ?", (pj.slug, pid))
+    presence.forget(pj.slug, person=pid)
     util.log("person_removed", project=pj.slug, person=pid, by=actor.person_id)
     return {"removed": name}
 
@@ -1051,4 +1056,5 @@ def _purge_agents(pj: Project, where: str, args: tuple[Any, ...]) -> None:
             pj.db.execute("DELETE FROM agent_states WHERE agent_id = ?", (aid,))
             pj.db.execute("DELETE FROM agents WHERE id = ?", (aid,))
     for aid in ids:
+        presence.forget(pj.slug, agent=aid)     # a later agent with the same id inherits nothing
         presence.binding_changed(pj.slug, aid)

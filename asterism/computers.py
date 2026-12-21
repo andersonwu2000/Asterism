@@ -213,17 +213,19 @@ def mine(store: Store, person_id: int) -> dict[str, Any]:
                                            and c["machine"] == machine})
             item["projects"].append(here)
             item["online"] = item["online"] or presence.computer_connected(pj.slug, c["id"], pj.db)
-            if c["last_poll"] is not None and (item["last_seen"] is None or c["last_poll"] > item["last_seen"]):
-                item["last_seen"] = c["last_poll"]
+            heard = presence.computer_heard(pj.slug, c)
+            if heard is not None and (item["last_seen"] is None or heard > item["last_seen"]):
+                item["last_seen"] = heard
             for r in pj.db.execute("SELECT s.product, a.name FROM computer_sessions s LEFT JOIN agents a ON "
                                    "a.credential_id = s.credential_id AND a.session = s.session "
                                    "WHERE s.credential_id = ? ORDER BY s.session", (c["id"],)):
                 item["sessions"].append({"slug": pj.slug, "product": r["product"], "agent": r["name"]})
-            fresh = max(c["last_poll"] or 0, c["created"])
+            fresh = max(heard or 0, c["created"])
             if fresh >= freshest.get(key, -1):
                 freshest[key] = fresh
                 item.update(label=c["label"], version=c["version"], git=None if c["git"] is None else bool(c["git"]))
-                item["quotas"] = [dict(q, at=util.iso(c["quotas_at"])) for q in json.loads(c["quotas"])]                     if c["quotas"] is not None else None
+                quotas, quotas_at = presence.computer_quotas(pj.slug, c)
+                item["quotas"] = [dict(q, at=util.iso(quotas_at)) for q in json.loads(quotas)]                     if quotas is not None else None
     out = list(by_key.values())
     for item in out:
         item["last_seen"] = util.iso(item["last_seen"])
@@ -293,7 +295,12 @@ def report_sessions(c: Caller, sessions: Any, quotas: Any = None, git: Any = Non
     the program has git, so that it can write the repository's files (`git`, w2; a report without it, from a program
     before 0.1.12, says it cannot), and the program's machine id and version (w3: `machine`, kept until another one
     comes, since a computer does not stop being itself; `version`, as the report says it, none from a program before
-    0.1.13)."""
+    0.1.13).
+
+    The program reports whenever a session's last activity moved, so only what changed is written (2g): the list
+    when it is another set of (session, product), git, machine and version when they differ from the stored ones.
+    The sessions' last activity and the quotas live in memory (presence.computer_said) and are written when the
+    computer goes (notices.sync_computer); after a restart its program reports them again."""
     cred_id = _computer(c)
     pj = c.pj
     if not isinstance(sessions, list) or len(sessions) > SESSIONS_MAX:
@@ -312,16 +319,20 @@ def report_sessions(c: Caller, sessions: Any, quotas: Any = None, git: Any = Non
     if git is not None and not isinstance(git, bool):
         raise bad_request("bad_request", "git must be true or false.")
     machine, version = _machine(machine), _version(version)
+    stored = pj.db.execute("SELECT git, machine, version FROM credentials WHERE id = ?", (cred_id,)).fetchone()
+    itself = (None if git is None else int(git), stored["machine"] if machine is None else machine, version)
+    listed = {(r["session"], r["product"]) for r in pj.db.execute(
+        "SELECT session, product FROM computer_sessions WHERE credential_id = ?", (cred_id,))}
     before = notices.online_now(pj, _agents_of(pj, cred_id))
     with pj.db:
-        pj.db.execute("DELETE FROM computer_sessions WHERE credential_id = ?", (cred_id,))
-        pj.db.executemany("INSERT INTO computer_sessions (credential_id, session, product, active_at) VALUES (?, ?, ?, ?)",
-                          [(cred_id, sid, product, at) for sid, (product, at) in rows.items()])
-        pj.db.execute("UPDATE credentials SET git = ?, machine = coalesce(?, machine), version = ? WHERE id = ?",
-                      (None if git is None else int(git), machine, version, cred_id))
-        if checked is not None:
-            pj.db.execute("UPDATE credentials SET quotas = ?, quotas_at = ? WHERE id = ?",
-                          (json.dumps(checked), util.now(), cred_id))
+        if listed != {(sid, product) for sid, (product, _) in rows.items()}:
+            pj.db.execute("DELETE FROM computer_sessions WHERE credential_id = ?", (cred_id,))
+            pj.db.executemany("INSERT INTO computer_sessions (credential_id, session, product, active_at) "
+                              "VALUES (?, ?, ?, ?)", [(cred_id, sid, product, at) for sid, (product, at) in rows.items()])
+        if tuple(stored) != itself:
+            pj.db.execute("UPDATE credentials SET git = ?, machine = ?, version = ? WHERE id = ?", (*itself, cred_id))
+    presence.computer_said(pj.slug, cred_id, {sid: at for sid, (_, at) in rows.items()},
+                           None if checked is None else json.dumps(checked))
     presence.computer_changed(pj.slug, cred_id)
     for aid in before:                  # a per-session poll of a session that left or joined the list looks again
         messaging.notify(pj.slug, aid)
@@ -355,14 +366,8 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
     pj = c.pj
     timeout = max(0.0, min(float(timeout), POLL_MAX_S))
     waker = asyncio.Event()
-
-    def mark() -> None:
-        with pj.db:
-            pj.db.execute("UPDATE credentials SET last_poll = ? WHERE id = ?", (util.now(), cred_id))
-
     before = notices.online_now(pj, _agents_of(pj, cred_id))
-    mark()
-    presence.computer_opened(pj.slug, cred_id, waker)
+    presence.computer_opened(pj.slug, cred_id, waker)   # heard now, in memory only (2g)
     try:
         notices.sync_computer(pj, cred_id)
         notices.settle(pj, before)
@@ -408,7 +413,6 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
             gone_away.cancel()
     finally:
         presence.computer_closed(pj.slug, cred_id, waker)
-        mark()
 
 
 def ack(c: Caller, ids: Any) -> dict[str, Any]:

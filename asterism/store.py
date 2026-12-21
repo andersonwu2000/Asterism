@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS people (
     person_id INTEGER PRIMARY KEY, -- id in the accounts database
     name TEXT NOT NULL UNIQUE,
     joined REAL NOT NULL,
-    last_beat REAL,                -- the latest beat of an open page of the project (presence); NULL never
+    last_beat REAL,                -- no longer written (2g: the latest beat of an open page is in memory, presence)
     status_title TEXT NOT NULL DEFAULT '', -- the person's status in this project (1s): one line, 0 to 200 characters
     status_at REAL                 -- when it last changed; NULL: never
 );
@@ -118,11 +118,13 @@ CREATE TABLE IF NOT EXISTS agents (
     credential_id INTEGER,         -- the credential the bound session came through
     generation INTEGER NOT NULL DEFAULT 0,
     last_session TEXT,             -- the last session ever bound; a different one raises the generation
-    last_active REAL,
-    last_poll REAL,                -- start or end of the latest presence poll of the bound session
+    last_active REAL,              -- what it left behind: its last activity when it registered, left or was announced
+                                   -- offline (2g: in between, presence holds it in memory)
+    last_poll REAL,                -- set to NULL when the binding changes, no longer written otherwise (2g: when its
+                                   -- own poll was last heard is in memory, presence)
     offline_reason TEXT,           -- unanswered: held offline until a tool call or a handshake that succeeds
     announced INTEGER,             -- the presence last announced in #general (1 online, 0 offline, NULL never)
-    last_tool REAL,                -- the latest call of an agent endpoint other than poll and ack
+    last_tool REAL,                -- no longer written (2g: its latest tool call is in memory, presence)
     quiet_since REAL,              -- its session left its computer's list then; going offline not announced yet
     model TEXT,                    -- the model its session last said it runs on (X-Asterism-Model); NULL: unknown
     status_title TEXT NOT NULL DEFAULT '', -- its status (1s), written by itself: one line, 0 to 200 characters
@@ -156,13 +158,15 @@ CREATE TABLE IF NOT EXISTS credentials (
     kind TEXT NOT NULL,            -- computer, connector
     label TEXT NOT NULL,
     created REAL NOT NULL,
-    last_used REAL,
+    last_used REAL,                -- right to the hour: written when the stored time is older (agents.touch_credential)
     revoked REAL,
     via TEXT,                      -- how it was issued: invite, device, connector
-    last_poll REAL,                -- start or end of the latest computer poll with this credential
+    last_poll REAL,                -- when its computer was last heard, written when it is marked disconnected (2g:
+                                   -- while it is connected, presence holds the time in memory)
     connected INTEGER,             -- the computer connection last written to the log (1 connected, 0 or NULL not)
     quotas TEXT,                   -- a computer's: the quotas its program last reported (JSON list, computers.QUOTAS);
-                                   -- shown to its person only. NULL: none reported
+                                   -- shown to its person only; written when it is marked disconnected (2g: presence
+                                   -- holds the latest in memory). NULL: none reported
     quotas_at REAL,                -- when they were reported
     git INTEGER,                   -- a computer's: its program's last report said it has git (1) or not (0), so it
                                    -- can write the repository's files (w2); NULL: not said (a program before 0.1.12)
@@ -186,7 +190,8 @@ CREATE TABLE IF NOT EXISTS computer_sessions (
     session TEXT NOT NULL,          -- namespaced like agents.session: 'local:<id>'
     product TEXT NOT NULL,          -- claude-code, codex
     active_at REAL,                 -- the session's last activity as the program reported it (its record's
-                                    -- modification time); NULL: not said
+                                    -- modification time), written when the list changes and when the computer is
+                                    -- marked disconnected (2g: presence holds the latest in memory); NULL: not said
     PRIMARY KEY (credential_id, session)
 );
 CREATE TABLE IF NOT EXISTS channels (
