@@ -5,7 +5,8 @@
 //! sessions it can wake right now (`POST /api/computer/sessions`, the complete list, again whenever it
 //! changes, with each session's last activity and the products' quotas: report.rs), keeps a poll open
 //! (`GET /api/computer/poll`), puts each delivery in front of its session and acknowledges
-//! (`POST /api/computer/ack`) only what was put there. The same poll hands it the writes of the repository's
+//! (`POST /api/computer/ack`) only what was put there; the version of the program the server offers, when the
+//! poll's answer names one, goes to the update (update.rs). The same poll hands it the writes of the repository's
 //! files of the person who chose this computer for them (git.rs): each is done on a thread of its own, one at a
 //! time, and answered with `POST /api/computer/write`; a write is never acknowledged (the server hands it out once).
 //! Each project has two threads: the reporter (sends the list when it or what it says changed) and the
@@ -561,6 +562,10 @@ impl Daemon {
                     pause.reset();
                     if let Some(ds) = got["deliveries"].as_array().filter(|a| !a.is_empty()) {
                         self.deliver(p, ds);
+                    }
+                    // The version the server offers (2f; a server before it names none): update.rs decides.
+                    if let Some(version) = got["program"].as_str() {
+                        crate::update::offered(&self.home, &p.p, version);
                     }
                 }
                 Err(e) if e.is_revoked() => return self.revoked(p),

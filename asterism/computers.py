@@ -336,10 +336,20 @@ def _served(pj: Project, cred_id: int) -> list[sqlite3.Row]:
                          (cred_id,)).fetchall()
 
 
+def _answer(out: dict[str, Any]) -> dict[str, Any]:
+    """A poll's answer, with the version of the program the server offers (`program`, 2f), when it offers one: the
+    resident program takes it as the sign to run its update, so that a running computer need not wait for its daily
+    check. The manifest is read for each answer (a small file), so a deploy shows at the next answer. Programs before
+    0.1.16 read `deliveries` only."""
+    version = downloads.manifest(config.get().data)["version"]
+    return dict(out, program=version) if version else out
+
+
 async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
     """Held open by the resident program; while it is open the computer is connected. It answers at once with
     the deliveries that wait for any agent it serves (each delivery as the per-session poll hands it out, plus
-    the agent's name and its session), and otherwise ends at the timeout or when the program goes away.
+    the agent's name and its session), and otherwise ends at the timeout or when the program goes away. Every
+    answer names the version the server offers, if it offers one (`_answer`).
     Woken by the same signals as the per-session poll."""
     cred_id = _computer(c)
     pj = c.pj
@@ -380,9 +390,9 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
                         if due is not None:
                             left = min(left, max(0.05, due - util.now()))
                     if out:
-                        return {"deliveries": out}
+                        return _answer({"deliveries": out})
                     if left <= 0:
-                        return {}
+                        return _answer({})
                     wakes = [asyncio.ensure_future(waker.wait()), *[asyncio.ensure_future(n.wait()) for n in news.values()]]
                     try:
                         await asyncio.wait([gone_away, *wakes], timeout=left, return_when=asyncio.FIRST_COMPLETED)
@@ -393,7 +403,7 @@ async def poll(c: Caller, timeout: float, disconnected: Callable[[], Awaitable[A
                     for aid, n in news.items():
                         messaging.unlisten(pj.slug, aid, n)
                 if gone_away.done():
-                    return {}
+                    return _answer({})
         finally:
             gone_away.cancel()
     finally:
