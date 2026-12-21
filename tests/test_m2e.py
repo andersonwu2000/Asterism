@@ -90,6 +90,28 @@ def test_the_setup_page_gives_an_agent_the_one_command_for_its_system(v):
         assert "allow" in httpx.get(f"{srv}/{script}").text, f"{script} says what it does with `allow`"
 
 
+# Agent-facing wording, word for word as the user approved it on 2026-12-21.
+SETUP_SAY = "Please bring Asterism on this computer up to date: open {url}/setup and follow what it says."
+SETUP_TEXT = (
+    "This brings the Asterism program on this computer up to date.\n"
+    "Run one command, the one for this computer:\n"
+    "macOS or Linux: `curl -fsSL {url}/install.sh | sh -s -- allow`\n"
+    'Windows: `powershell -NoProfile -Command "Invoke-Command -ScriptBlock '
+    '([scriptblock]::Create((irm {url}/install.ps1))) -ArgumentList allow"`\n'
+    "Then tell your user exactly what it printed.\n"
+    "What it does: it puts the current Asterism program in place of the one in your user's home folder, lets the "
+    "products that have Asterism's tools call them without asking, and for Codex adds Asterism's hooks to its "
+    "`hooks.json`. It joins nothing and removes nothing.\n"
+    "Do not edit Codex's `config.toml` or `hooks.json` yourself: trusting the hooks is for your user to do.\n"
+    "If you are not allowed to run it, show the command to your user so that they can run it themselves.")
+
+
+def test_the_setup_wording_is_the_approved_one(v):
+    from asterism import computers
+    assert httpx.get(v.srv.url + "/setup").text.strip() == SETUP_TEXT.format(url=v.srv.url)
+    assert computers.SETUP_SAY == SETUP_SAY, "the sentence a member gives their agent"
+
+
 # ------------------------------------------------------------------ the command
 
 def test_the_setup_command_brings_an_installed_computer_up_to_date(exe, v, home):
