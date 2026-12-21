@@ -59,7 +59,8 @@ def test_a_chosen_computer_commits_and_pushes_with_its_own_git(exe, v, home):
     join(exe, home, v, "--client", "none", ASTERISM_GIT_REMOTE=str(v.remote), **IDENT)
     creds = v.alice.c.get(f"/{SLUG}/api/my").json()["credentials"]
     newest = max((c for c in creds if c["kind"] == "computer"), key=lambda c: c["id"])
-    assert v.alice.c.post(f"/{SLUG}/api/me/writer", json={"credential": newest["id"]}).status_code == 200
+    # The computer can be chosen once its program's first report said that it has git: a moment after `join`.
+    assert until(lambda: v.alice.c.post(f"/{SLUG}/api/me/writer", json={"credential": newest["id"]}).status_code == 200, 30)
     assert until(lambda: v.alice.c.get(f"/{SLUG}/api/files/can-write").json().get("can_write") is True, 30), \
         v.alice.c.get(f"/{SLUG}/api/files/can-write").json()
 

@@ -223,7 +223,7 @@ def test_the_hook_keeps_nothing_of_what_codex_tells_it(exe, v, home, tmp_path):
     assert r.returncode == 0 and (r.stdout + r.stderr).strip() == ""
     time.sleep(1.0)
     for f in home.rglob("*"):
-        if f.is_file():
+        if f.is_file() and f.suffix != ".lock":            # a lock file is empty and, on Windows, cannot be opened while held
             assert marker.encode() not in f.read_bytes(), f"the prompt was kept in {f.name}"
     assert "a-thread-that-is-not-ours" not in (home / "threads.json").read_text(encoding="utf-8")
     rc, shown = run(exe, home, "status")
