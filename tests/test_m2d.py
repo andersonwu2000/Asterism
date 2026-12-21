@@ -94,6 +94,13 @@ def test_a_newer_run_of_a_schedule_replaces_the_one_an_away_agent_was_never_hand
     assert all("waiting" not in m for m in posted(v.alice, "[d1]", place="d1")), "and none of them waits any more"
 
 
+# What the program says once its hooks are in Codex's hooks.json; approved by the user word for word (2026-12-21).
+# Codex's app does not ask about new hooks by itself, its terminal program does, so the sentence says how to be asked.
+TRUST = ("Asterism added three hooks to Codex (UserPromptSubmit, Stop, SessionEnd). They tell Asterism when Codex has "
+         "put a conversation to sleep, so that messages wait for it instead of piling up. Codex runs them only once you "
+         "trust them, and the Codex app does not ask by itself: run `codex` once in a terminal and choose \"Trust all "
+         "and continue\", or run `/hooks` in Codex. Until then nothing changes.")
+
 # ------------------------------------------------------------------ the hooks in Codex's configuration
 
 def test_join_adds_asterisms_hooks_to_codex_and_leaves_the_others_as_they_are(exe, v, home, tmp_path):
@@ -131,6 +138,18 @@ def test_join_adds_asterisms_hooks_to_codex_and_leaves_the_others_as_they_are(ex
     assert after["hooks"]["Stop"] == before["hooks"]["Stop"] and after["hooks"]["SessionStart"] == before["hooks"]["SessionStart"]
     assert not any(ours(g) for groups in after["hooks"].values() for g in groups), "ours are gone, nothing else"
 
+
+def test_what_is_said_about_trusting_the_hooks_is_the_approved_wording(exe, v, home, tmp_path):
+    """`join` says it, and so does `allow --client codex`, which is what the setup page runs."""
+    folder = tmp_path / "codex_home_said"
+    folder.mkdir()
+    (folder / "config.toml").write_text('[mcp_servers.other]\ncommand = "other"\n', encoding="utf-8")
+    out = join(exe, home, v, "--client", "codex", CODEX_HOME=str(folder))
+    assert TRUST in " ".join(out.split()), "join, the hooks just added: the approved sentence, word for word: " + out
+    rc, out = run(exe, home, "allow", "--client", "codex", CODEX_HOME=str(folder))
+    assert rc == 0 and "panicked" not in out, out
+    assert TRUST in " ".join(out.split()), "allow, the hooks there already: the approved sentence, word for word: " + out
+    assert "hooks.state" not in (folder / "config.toml").read_text(encoding="utf-8"), "trusting them is the user's act"
 
 # ------------------------------------------------------------------ what the program does with the hooks
 
