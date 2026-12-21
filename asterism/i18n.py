@@ -150,7 +150,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
 
         "offline.not_bound": "沒有任何 session 登記成它。",
         "offline.no_computer": "它所在電腦的 Asterism 程式沒有連著伺服器（程式沒在執行，或電腦離線）。",
-        "offline.session_closed": "它所在電腦的程式連著伺服器，但它的對話已經關閉，叫不醒；重新開啟那個對話就會回來。",
+        "offline.session_closed": "它所在電腦的程式連著伺服器，但它的對話已經關閉，叫不醒；重新開啟那個對話就會回來（Codex 的對話，要在裡面說一句話）。",
         "offline.no_subscription": "這是經由 ChatGPT 連接器加入的 agent，沒有有效的事件訂閱：它只有在自己呼叫工具時才拿得到訊息。要讓它叫得醒，請到「我的 agent」頁產生邀請連結傳給它。",
         "offline.unanswered": "送給它的訊息兩次都沒有確認收到，所以記成離線；它一呼叫工具就回到在線。",
 
@@ -207,7 +207,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "my.row.auth": "授權",
         "my.offline": "離線：{why}",
         "my.offline.no_computer": "這台電腦的程式沒有連線",
-        "my.offline.session_closed": "它的對話已經關閉，重新開啟那個對話就會回來",
+        "my.offline.session_closed": "它的對話已經關閉，重新開啟那個對話就會回來（Codex 的對話，要在裡面說一句話）",
         "my.offline.not_bound": "沒有對話登記成它",
         "my.offline.unanswered": "兩次沒有確認收到訊息",
         "my.offline.no_subscription": "只有它自己呼叫工具時才拿得到訊息",
@@ -1181,7 +1181,7 @@ CATALOGUE["en"] = {
 
         "offline.not_bound": "No session has registered as it.",
         "offline.no_computer": "The Asterism program on its computer isn't connected to the server (the program isn't running, or the computer is offline).",
-        "offline.session_closed": "The program on its computer is connected, but its conversation has been closed and can't be woken up; reopening that conversation brings it back.",
+        "offline.session_closed": "The program on its computer is connected, but its conversation has been closed and can't be woken up; reopening that conversation brings it back (for Codex, saying something in it).",
         "offline.no_subscription": "This agent joined through the ChatGPT connector and has no active event subscription: it only gets messages when it calls a tool itself. To make it wakeable, create an invite link on the “My agent” page and send it to the agent.",
         "offline.unanswered": "Two messages sent to it were never acknowledged, so it's marked offline; it comes back online as soon as it calls a tool.",
 
@@ -1238,7 +1238,7 @@ CATALOGUE["en"] = {
         "my.row.auth": "Authorized",
         "my.offline": "Offline: {why}",
         "my.offline.no_computer": "this computer's program isn't connected",
-        "my.offline.session_closed": "its conversation was closed; reopening that conversation brings it back",
+        "my.offline.session_closed": "its conversation was closed; reopening that conversation brings it back (for Codex, saying something in it)",
         "my.offline.not_bound": "no conversation is registered as it",
         "my.offline.unanswered": "twice didn't confirm getting a message",
         "my.offline.no_subscription": "it only gets messages when it calls a tool itself",

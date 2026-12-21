@@ -5,8 +5,10 @@
 //!   the Python helper writes, so a computer authorised with the helper needs no new approval. Secret.
 //! - `daemon.json`: `{port, token, pid, version}` of the running resident program. Secret (the token).
 //! - `daemon.lock`: held by the resident program while it runs; one per folder.
-//! - `threads.json`: `{thread: {argv, since}}`, the Codex threads the resident program can wake, with the
-//!   way to start `codex` that the thread's own session found (the resident program's PATH may differ).
+//! - `threads.json`: `{thread: {argv, since, heard?, away?}}`, the Codex threads the resident program can wake,
+//!   with the way to start `codex` that the thread's own session found (the resident program's PATH may differ);
+//!   `heard`: a hook of Codex was heard from the thread at least once; `away`: why it cannot take a message now
+//!   (`ended`: its session ended; `unseen`: a message pushed to it was followed by no turn). See daemon.rs.
 //! - `pending.json`: `{session: {project, name, product, created}}`, "this conversation registers as NAME
 //!   in this project", left by `join` for the `mcp` of that conversation.
 //! - `state.lock`: taken while `threads.json` or `pending.json` is read and rewritten, by any process.
@@ -256,19 +258,36 @@ pub fn valid_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= 200 && s.bytes().all(|c| (0x21..=0x7e).contains(&c))
 }
 
-pub fn load_threads(home: &Path) -> BTreeMap<String, Vec<String>> {
+/// Why a Codex thread cannot take a message now (2d): its session ended (Codex said so with `SessionEnd`), or a
+/// message pushed to it was followed by no turn within the time allowed (Codex ended it without saying so).
+pub const AWAY_ENDED: &str = "ended";
+pub const AWAY_UNSEEN: &str = "unseen";
+
+/// A Codex thread of `threads.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub argv: Vec<String>,
+    /// A hook of Codex was heard from this thread at least once (its hooks are trusted and run).
+    pub heard: bool,
+    /// Why it is away (AWAY_ENDED, AWAY_UNSEEN); None: it can take a message.
+    pub away: Option<String>,
+}
+
+pub fn load_threads(home: &Path) -> BTreeMap<String, Thread> {
     let mut out = BTreeMap::new();
     for (thread, v) in read_map(&home.join("threads.json")) {
         let argv: Vec<String> =
             v["argv"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         if valid_thread(&thread) && !argv.is_empty() {
-            out.insert(thread, argv);
+            let away = v["away"].as_str().filter(|a| *a == AWAY_ENDED || *a == AWAY_UNSEEN).map(String::from);
+            out.insert(thread, Thread { argv, heard: v["heard"] == json!(true), away });
         }
     }
     out
 }
 
-/// Remember (Some) or forget (None) a Codex thread as wakeable. True when the file changed.
+/// Remember (Some) or forget (None) a Codex thread as wakeable. True when the file changed. What was heard of the
+/// thread (`heard`, `away`) is kept when its way to start `codex` changes.
 pub fn set_thread(home: &Path, thread: &str, argv: Option<&[String]>) -> io::Result<bool> {
     let path = home.join("threads.json");
     locked(home, || {
@@ -279,7 +298,15 @@ pub fn set_thread(home: &Path, thread: &str, argv: Option<&[String]>) -> io::Res
                     a.len() == argv.len() && a.iter().zip(argv).all(|(x, y)| x.as_str() == Some(y.as_str()))
                 });
                 if !same {
-                    m.insert(thread.into(), json!({"argv": argv, "since": crate::sys::utc_iso()}));
+                    let mut entry = json!({"argv": argv, "since": crate::sys::utc_iso()});
+                    if let Some(old) = m.get(thread) {
+                        for key in ["heard", "away"] {
+                            if let Some(v) = old.get(key).filter(|v| !v.is_null()) {
+                                entry[key] = v.clone();
+                            }
+                        }
+                    }
+                    m.insert(thread.into(), entry);
                 }
                 !same
             }
@@ -289,6 +316,31 @@ pub fn set_thread(home: &Path, thread: &str, argv: Option<&[String]>) -> io::Res
             write_map(&path, &m)?;
         }
         Ok(changed)
+    })?
+}
+
+/// What was heard of a thread already in `threads.json` (a thread that is not there is never added). True when the
+/// file changed.
+pub fn mark_thread(home: &Path, thread: &str, heard: bool, away: Option<&str>) -> io::Result<bool> {
+    let path = home.join("threads.json");
+    locked(home, || {
+        let mut m = read_map(&path);
+        let Some(Value::Object(entry)) = m.get_mut(thread) else { return Ok(false) };
+        let was = (entry.get("heard") == Some(&json!(true)), entry.get("away").and_then(Value::as_str).map(String::from));
+        if was.0 == heard && was.1.as_deref() == away {
+            return Ok(false);
+        }
+        if heard {
+            entry.insert("heard".into(), json!(true));
+        } else {
+            entry.remove("heard");
+        }
+        match away {
+            Some(a) => entry.insert("away".into(), json!(a)),
+            None => entry.remove("away"),
+        };
+        write_map(&path, &m)?;
+        Ok(true)
     })?
 }
 
@@ -354,6 +406,24 @@ mod tests {
         assert!(valid_machine(&other) && other != first, "an unusable file is replaced");
         let _ = fs::remove_dir_all(&home);
         assert!(!valid_machine("ABCDEF0123456789ABCDEF0123456789") && !valid_machine("abc"));
+    }
+
+    #[test]
+    fn what_was_heard_of_a_thread_is_kept() {
+        let home = std::env::temp_dir().join(format!("asterism-threads-{}", crate::sys::random_hex(6).unwrap()));
+        let argv = vec!["codex".to_string()];
+        assert!(set_thread(&home, "t-1", Some(&argv)).unwrap());
+        assert!(!mark_thread(&home, "not-ours", true, Some(AWAY_ENDED)).unwrap(), "a thread that is not there");
+        assert!(!load_threads(&home).contains_key("not-ours"));
+        assert!(mark_thread(&home, "t-1", true, Some(AWAY_ENDED)).unwrap());
+        assert!(!mark_thread(&home, "t-1", true, Some(AWAY_ENDED)).unwrap(), "nothing new");
+        let other = vec!["node".to_string(), "codex.js".to_string()];
+        assert!(set_thread(&home, "t-1", Some(&other)).unwrap());
+        let t = load_threads(&home)["t-1"].clone();
+        assert_eq!(t, Thread { argv: other, heard: true, away: Some(AWAY_ENDED.into()) }, "kept across a new argv");
+        assert!(mark_thread(&home, "t-1", true, None).unwrap());
+        assert_eq!(load_threads(&home)["t-1"].away, None);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

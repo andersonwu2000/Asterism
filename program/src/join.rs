@@ -1,6 +1,6 @@
 //! `asterism join <link> [--name NAME] [--client claude|codex|none]`: authorise this computer with an agent
-//! invitation link, make sure the resident program runs, add `asterism mcp` to the product that ran us, and
-//! remember the name this conversation should register with.
+//! invitation link, make sure the resident program runs, add `asterism mcp` to the product that ran us (for Codex,
+//! with Asterism's hooks: codexhooks.rs), and remember the name this conversation should register with.
 
 use crate::http::{self, Fail};
 use crate::local;
@@ -297,6 +297,11 @@ fn add_to_product(product: &str, exe: &str, home: &Path) -> bool {
                     "Asterism's tools could not be allowed to run without asking in {name}: {e}. To allow them, {}.",
                     crate::allow::by_hand(product)
                 ),
+            }
+            // Codex's hooks tell the resident program when Codex has put a conversation to sleep (2d). Not a reason
+            // to fail the join either: until they are added and trusted, everything works as before.
+            if product == "codex" {
+                crate::allow::codex_hooks(home);
             }
             true
         }

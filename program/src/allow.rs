@@ -3,7 +3,8 @@
 //! the call outright). Each function changes only its own entry and keeps the rest of the file as it was.
 //!
 //! `join` does this for the product it hooks, whoever runs it: the person agreed to it when they made the
-//! invitation link. `asterism allow` does it again on request (a repair).
+//! invitation link. `asterism allow` does it again on request (a repair); for Codex it also puts Asterism's hooks
+//! into Codex's `hooks.json` again (codexhooks.rs, 2d).
 
 use serde_json::Value;
 use std::fs;
@@ -18,6 +19,11 @@ fn user_dir(var: &str, default: &str) -> PathBuf {
         return PathBuf::from(d);
     }
     profile().join(default)
+}
+
+/// Codex's configuration folder: CODEX_HOME, default `~/.codex`.
+pub fn codex_dir() -> PathBuf {
+    user_dir("CODEX_HOME", ".codex")
 }
 
 fn profile() -> PathBuf {
@@ -43,7 +49,7 @@ pub const ALLOWED: &str = "Asterism's tools were allowed to run without asking i
 
 /// `asterism allow [--client claude|codex]`: the person's explicit choice, for the named product or for every
 /// product that has `asterism-local`.
-pub fn run(args: &[String]) -> i32 {
+pub fn run(home: &Path, args: &[String]) -> i32 {
     let client = match args {
         [] => None,
         [flag, v] if flag == "--client" => Some(v.as_str()),
@@ -77,8 +83,33 @@ pub fn run(args: &[String]) -> i32 {
                 code = 1;
             }
         }
+        if p == "codex" && !codex_hooks(home) {
+            code = 1;
+        }
     }
     code
+}
+
+/// Put Asterism's hooks into Codex's `hooks.json` (codexhooks.rs) and say what that asks of the person; false (and
+/// what to add by hand is said) when the file is not as expected.
+pub fn codex_hooks(home: &Path) -> bool {
+    // The same path as the MCP entry `join` adds (this program as it was started).
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("asterism"));
+    let cmd = crate::codexhooks::command(&exe, home);
+    match crate::codexhooks::install(&cmd) {
+        Ok(_) => {
+            println!("{}", crate::codexhooks::TRUST);
+            true
+        }
+        Err(e) => {
+            println!(
+                "Asterism's hooks could not be added to Codex: {e}. Without them, Asterism cannot tell when Codex has put a \
+                 conversation to sleep. To add them, {}.",
+                crate::codexhooks::by_hand(&cmd)
+            );
+            false
+        }
+    }
 }
 
 pub fn display(product: &str) -> &'static str {

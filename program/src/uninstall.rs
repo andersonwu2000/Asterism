@@ -1,6 +1,6 @@
 //! `asterism uninstall [--forget]`, for a person: stop the resident program, take `asterism-local` out of
-//! every product it is in (with the product's own command) and the approval-free entry it may have set in
-//! Claude Code, and delete what Asterism keeps in the state folder except `projects/` and `machine.json` (the
+//! every product it is in (with the product's own command), the approval-free entry it may have set in
+//! Claude Code and Asterism's hooks in Codex's `hooks.json` (only those; codexhooks.rs), and delete what Asterism keeps in the state folder except `projects/` and `machine.json` (the
 //! computer stays authorised, and the same computer; `--forget` deletes them too). Only names Asterism itself creates are deleted, so a state folder
 //! set by mistake to a folder with other files in it loses none of them.
 
@@ -69,6 +69,20 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
         Ok(None) => {}
         Err(e) => {
             println!("The approval-free entry of Claude Code was not removed: {e}.");
+            code = 1;
+        }
+    }
+    match crate::codexhooks::remove() {
+        Ok(Some(r)) => {
+            println!("Removed Asterism's hooks from {} (Codex).", r.path.display());
+            if r.moved_others {
+                println!("A hook of another tool came after them in that file; Codex will ask you to trust it again.");
+            }
+            did = true;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            println!("Asterism's hooks in Codex were not removed: {e}.");
             code = 1;
         }
     }

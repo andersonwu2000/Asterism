@@ -17,6 +17,13 @@ pub fn run(home: &Path) -> i32 {
         } else {
             println!("{name}: Asterism's tools are added and ask for approval (turn that off with `asterism allow`).");
         }
+        if p == "codex" && crate::allow::added(p) {
+            if crate::codexhooks::present() {
+                println!("Codex: Asterism's hooks are in {} (Codex runs them once you trust them there).", crate::codexhooks::path().display());
+            } else {
+                println!("Codex: Asterism's hooks are not in {} (`asterism allow --client codex` adds them).", crate::codexhooks::path().display());
+            }
+        }
     }
     code
 }
@@ -53,17 +60,32 @@ fn connection(home: &Path) -> i32 {
         );
     }
     let sessions = st["sessions"].as_array().cloned().unwrap_or_default();
-    if sessions.is_empty() {
+    // A Codex thread whose session ended, or that did not take a message pushed to it, is away (2d).
+    let away = |s: &serde_json::Value| matches!(s["state"].as_str(), Some("ended") | Some("unseen"));
+    let line = |s: &serde_json::Value| {
+        let agent = s["agent"].as_str().map(|a| format!("agent {a}")).unwrap_or_else(|| "no agent known yet".into());
+        let what = match s["state"].as_str() {
+            Some("alive") => ": alive",
+            Some("unheard") => ": no hook heard yet",
+            Some("ended") => ": away, its session ended",
+            Some("unseen") => ": away, a message was not seen",
+            _ => "",
+        };
+        format!("  {} {} ({agent}){what}", s["product"].as_str().unwrap_or("?"), s["session"].as_str().unwrap_or("?"))
+    };
+    let (gone, here): (Vec<_>, Vec<_>) = sessions.iter().partition(|s| away(s));
+    if here.is_empty() {
         println!("No session can be woken right now.");
     } else {
         println!("Sessions it can wake:");
-        for s in &sessions {
-            let agent = s["agent"].as_str().map(|a| format!("agent {a}")).unwrap_or_else(|| "no agent known yet".into());
-            println!(
-                "  {} {} ({agent})",
-                s["product"].as_str().unwrap_or("?"),
-                s["session"].as_str().unwrap_or("?")
-            );
+        for s in &here {
+            println!("{}", line(s));
+        }
+    }
+    if !gone.is_empty() {
+        println!("Codex threads that are away (what is sent to them waits on the server until they run a turn):");
+        for s in &gone {
+            println!("{}", line(s));
         }
     }
     0

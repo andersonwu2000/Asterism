@@ -507,7 +507,13 @@ def _unstack(pj: Project, schedule_id: int, mid: int, t: float) -> None:
     `mid` is important for, an earlier message of the same schedule that was important for it and that it has
     not answered becomes muted for it and counts as handed over (`seen`: it is no longer unread); its waiting
     delivery is dropped, and its follow-up (and a reminder about it not handed over yet) moves to the new
-    message with its clock as it stands."""
+    message with its clock as it stands.
+
+    And an agent is handed only the newest run of a schedule it was not handed yet (2d): for each agent the new run
+    is delivered to, an earlier run of the same schedule whose delivery to it was never handed out (still `pending`:
+    the agent was away) is dropped for it, whatever its level, and counts as seen (no longer unread, no longer
+    waiting). People see every run as before; an agent that is reachable is not affected (its deliveries do not stay
+    pending)."""
     agents = [r[0] for r in pj.db.execute("SELECT reader_id FROM levels WHERE message_id = ? AND reader_kind = 'agent' "
                                           "AND level = 'important'", (mid,))]
     for aid in agents:
@@ -527,6 +533,17 @@ def _unstack(pj: Project, schedule_id: int, mid: int, t: float) -> None:
             pj.db.execute("UPDATE OR IGNORE followups SET message_id = ? WHERE agent_id = ? AND message_id = ? "
                           "AND answered IS NULL", (mid, aid, e))
             pj.db.execute("DELETE FROM followups WHERE agent_id = ? AND message_id = ? AND answered IS NULL", (aid, e))
+    for (aid,) in pj.db.execute("SELECT DISTINCT agent_id FROM deliveries WHERE message_id = ? AND kind = 'message'",
+                                (mid,)).fetchall():
+        stale = [r[0] for r in pj.db.execute(
+            "SELECT d.message_id FROM deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ? "
+            "AND d.kind = 'message' AND d.state = 'pending' AND m.schedule_id = ? AND m.id < ?",
+            (aid, schedule_id, mid)).fetchall()]
+        for e in stale:
+            pj.db.execute("UPDATE levels SET seen = coalesce(seen, ?) WHERE message_id = ? AND reader_kind = 'agent' "
+                          "AND reader_id = ?", (t, e, aid))
+            pj.db.execute("UPDATE deliveries SET state = 'dropped', done = ? WHERE agent_id = ? AND message_id = ? "
+                          "AND kind = 'message' AND state = 'pending'", (t, aid, e))
 
 
 def _log_place(pj: Project, place: str, sender: Member) -> dict[str, Any]:

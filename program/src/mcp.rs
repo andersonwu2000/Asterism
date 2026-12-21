@@ -6,7 +6,8 @@
 //! - Claude Code: the session id, message channel and its token are in our environment from the start; we
 //!   hold a connection to the resident program that carries them for as long as we live.
 //! - Codex: the thread id arrives in the `_meta` of each tool call; we write it to `threads.json` with the
-//!   way to start `codex` that our environment finds. The thread stays wakeable when we end.
+//!   way to start `codex` that our environment finds, and tell the resident program the thread runs a turn
+//!   (2d: a thread whose session ended is alive again). The thread stays wakeable when we end.
 //!
 //! If `join` left "this conversation registers as NAME" for our session, we register by ourselves as soon
 //! as we know the session (Claude Code: at start; Codex: at the first tool call, before answering it).
@@ -288,6 +289,10 @@ impl Mcp {
         let s = lock(&self.s).clone();
         if s.client == "codex" && !self.sid_from_env && !s.sid.is_empty() {
             self.codex_thread(&s.sid);
+            // A tool call is a turn running in the thread: it can take messages (2d; daemon.rs).
+            if let Some(info) = state::read_daemon(&self.home) {
+                local::hook(&info, "ToolCall", &s.sid);
+            }
         }
         let (text, is_error) = match self.tool(name, &args) {
             Ok(v) => (v.to_string(), false),

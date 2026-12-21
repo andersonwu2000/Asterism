@@ -13,6 +13,9 @@
 //! - `claude` `{session, socket, socket_token}` -> `{ok}`, and the connection stays open: this Claude Code
 //!   session can be woken through that message channel for as long as the connection lives. The client
 //!   sends nothing more; its end (the session's `mcp` exits) ends the session's wakeability.
+//! - `hook` `{event, session}` -> `{ok}` (2d): a Codex thread's hook event as `asterism hook` heard it
+//!   (`UserPromptSubmit`, `Stop`, `SessionEnd`: only the name and the thread id), or `ToolCall` from the thread's
+//!   `mcp` (it called a tool). A thread that is not in `threads.json` is dropped without a trace.
 //!
 //! Codex threads need no connection: they are in `threads.json`, because a thread stays wakeable when its
 //! `mcp` process ends (Codex restarts it as it likes).
@@ -198,6 +201,18 @@ pub fn ensure_daemon(home: &Path) -> Result<DaemonInfo, String> {
 pub fn reload(home: &Path) {
     if let Some(info) = running(home) {
         let _ = request(&info, json!({"op": "reload"}));
+    }
+}
+
+/// Pass a Codex hook event (or `ToolCall`) of `session` to the resident program `info` names, in a second or two at
+/// most, and never start it: best effort, nothing is said either way (hook.rs, mcp.rs).
+pub fn hook(info: &DaemonInfo, event: &str, session: &str) {
+    let addr = SocketAddr::from(([127, 0, 0, 1], info.port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(1000)) else { return };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(1000)));
+    if send(&mut s, info, json!({"op": "hook", "event": event, "session": session})).is_ok() {
+        let _ = read_line(&mut BufReader::new(s));
     }
 }
 

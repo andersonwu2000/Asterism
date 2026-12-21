@@ -16,6 +16,16 @@
 //! them); a Codex thread from `threads.json` (written by `join` and `mcp` with the way to start `codex`
 //! that the thread's own session found), until its agent leaves or a `codex queue` for it fails.
 //!
+//! A Codex thread whose session Codex ended cannot take a message: `codex queue` still succeeds, and the message
+//! waits in Codex's own queue until the thread is opened again (2d). Codex's hooks tell us (hook.rs, request
+//! `hook`): `SessionEnd` makes the thread away (`ended`): it is no longer in the reported list, so the agent is
+//! offline and what is sent to it waits on the hub, and nothing is pushed to it; `UserPromptSubmit`, `Stop` (a turn
+//! starts or ends) or a tool call of the thread through its `mcp` make it alive again, and it is reported. For a
+//! thread from which a hook was heard at least once, a push must be followed by a turn within ASTERISM_CODEX_SEEN_S
+//! (default 90 s), counted from the push or from the end of the turn running at the push; otherwise the thread is
+//! away (`unseen`): Codex ended its session without saying so. A thread never heard from is pushed to as before and
+//! never held away. What was heard (`heard`, `away`) is kept in `threads.json` across restarts.
+//!
 //! Nothing may stop it: the server away (retry with a growing pause), a revoked credential (that project
 //! stops, the others go on), a vanished channel (that delivery is not acknowledged; the server's rules
 //! follow), a bug in one thread (the thread is started again).
@@ -35,13 +45,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POLL_S: u64 = 25; // one held poll; short enough for any proxy in between
 // How often the sessions' activity and the quotas are looked at again; a report goes out only when they changed.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 const RELOAD_EVERY: Duration = Duration::from_secs(30);
 const LOG_MAX: u64 = 1024 * 1024;
+// How long a turn may take to follow a push to a Codex thread whose hooks are heard (ASTERISM_CODEX_SEEN_S).
+const SEEN_DEFAULT: Duration = Duration::from_secs(90);
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -81,11 +93,40 @@ struct Claude {
     conn: u64,
 }
 
+/// A Codex thread of `threads.json`, with what its hooks said (2d).
+struct Codex {
+    t: state::Thread,
+    /// Between a `UserPromptSubmit` and its `Stop`.
+    in_turn: bool,
+    /// A push that a turn must follow.
+    watch: Option<Watch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Watch {
+    /// Pushed while a turn ran: counted from that turn's end.
+    AfterTurn,
+    /// A turn must be heard of by then.
+    Until(Instant),
+}
+
+impl Codex {
+    /// What `status` says of it.
+    fn state(&self) -> &'static str {
+        match self.t.away.as_deref() {
+            Some(state::AWAY_ENDED) => "ended",
+            Some(_) => "unseen",
+            None if self.t.heard => "alive",
+            None => "unheard",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Wakeable {
     gen: u64, // raised on every change of what can be woken
     claude: HashMap<String, Claude>,
-    codex: BTreeMap<String, Vec<String>>,
+    codex: BTreeMap<String, Codex>,
     agents: HashMap<String, String>, // session -> agent, for `status` only
     next_conn: u64,
 }
@@ -122,6 +163,8 @@ struct Daemon {
     records: report::Records,
     /// This computer's machine id (state.rs), sent with every sessions report; None when it could not be made.
     machine: Option<String>,
+    /// How long a turn may take to follow a push to a Codex thread whose hooks are heard.
+    seen: Duration,
 }
 
 pub fn run(home: PathBuf) -> i32 {
@@ -174,8 +217,17 @@ pub fn run(home: PathBuf) -> i32 {
         report_after: std::time::Instant::now() + grace,
         records: report::Records::default(),
         machine: state::machine(&home),
+        seen: std::env::var("ASTERISM_CODEX_SEEN_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map_or(SEEN_DEFAULT, Duration::from_secs_f64),
     });
     d.reload();
+    {
+        let d = d.clone();
+        supervise("watch", move || d.watch_pushes());
+    }
     crate::update::start(home);
     {
         let d = d.clone();
@@ -274,8 +326,17 @@ impl Daemon {
         let threads = state::load_threads(&self.home);
         {
             let mut w = lock(&self.w);
-            if w.codex != threads {
-                w.codex = threads;
+            let same = w.codex.len() == threads.len() && threads.iter().all(|(k, t)| w.codex.get(k).is_some_and(|c| &c.t == t));
+            if !same {
+                // What is known only here (a turn running, a push to follow) stays with the thread.
+                let mut old = std::mem::take(&mut w.codex);
+                w.codex = threads
+                    .into_iter()
+                    .map(|(k, t)| {
+                        let (in_turn, watch) = old.remove(&k).map_or((false, None), |c| (c.in_turn, c.watch));
+                        (k, Codex { t, in_turn, watch })
+                    })
+                    .collect();
                 self.changed(&mut w);
             }
         }
@@ -372,7 +433,13 @@ impl Daemon {
                     w = self.cv.wait_timeout(w, left).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
                 };
                 let mut list: Vec<(String, Product)> = w.claude.keys().map(|s| (s.clone(), Product::ClaudeCode)).collect();
-                list.extend(w.codex.keys().filter(|t| !w.claude.contains_key(*t)).map(|t| (t.clone(), Product::Codex)));
+                // A Codex thread that is away is not reported: to the server its session closed (2d).
+                list.extend(
+                    w.codex
+                        .iter()
+                        .filter(|(t, c)| !w.claude.contains_key(*t) && c.t.away.is_none())
+                        .map(|(t, _)| (t.clone(), Product::Codex)),
+                );
                 (w.gen, list, forced)
             };
             look_at = std::time::Instant::now() + LOOK_EVERY;
@@ -453,6 +520,7 @@ impl Daemon {
         enum To {
             Claude(String, Option<String>),
             Codex(Vec<String>),
+            Away,
         }
         let mut done = Vec::new();
         for d in ds {
@@ -474,18 +542,23 @@ impl Daemon {
                 if let Some(c) = w.claude.get(session) {
                     Some(To::Claude(c.socket.clone(), c.token.clone()))
                 } else {
-                    w.codex.get(session).map(|argv| To::Codex(argv.clone()))
+                    w.codex.get(session).map(|c| if c.t.away.is_some() { To::Away } else { To::Codex(c.t.argv.clone()) })
                 }
             };
             let result = match &to {
                 Some(To::Claude(socket, token)) => push::push_claude(socket, token.as_deref(), frame),
                 Some(To::Codex(argv)) => push::push_codex(argv, session, frame),
+                // Handed out just before the thread went away: not pushed and not acknowledged, so it waits.
+                Some(To::Away) => Err("the thread is away (it is not reported any more)".into()),
                 None => Err("the session is not known here (any more)".into()),
             };
             match result {
                 Ok(()) => {
                     log(&format!("{}: delivery {id} to {session}", p.p.slug));
                     done.push(id);
+                    if matches!(to, Some(To::Codex(_))) {
+                        self.pushed(session);
+                    }
                 }
                 Err(e) => {
                     log(&format!("{}: delivery {id} to {session} failed: {e}", p.p.slug));
@@ -535,6 +608,108 @@ impl Daemon {
         });
     }
 
+    /// A push to a Codex thread whose hooks are heard: a turn must follow it (an earlier push already watched keeps
+    /// its own time).
+    fn pushed(&self, thread: &str) {
+        let mut w = lock(&self.w);
+        if let Some(c) = w.codex.get_mut(thread) {
+            if c.t.heard && c.watch.is_none() {
+                c.watch = Some(if c.in_turn { Watch::AfterTurn } else { Watch::Until(Instant::now() + self.seen) });
+            }
+        }
+    }
+
+    /// A hook event of a Codex thread (or `ToolCall`: it called a tool through its `mcp`). Only the event's name and
+    /// the thread id ever arrive here. A thread that is not ours is dropped without a trace.
+    fn codex_event(&self, thread: &str, event: &str) {
+        let (persist, came) = {
+            let mut w = lock(&self.w);
+            let seen = self.seen;
+            let Some(c) = w.codex.get_mut(thread) else { return };
+            let before = (c.t.heard, c.t.away.clone());
+            match event {
+                "UserPromptSubmit" => {
+                    c.t.heard = true;
+                    c.in_turn = true;
+                    c.watch = None;
+                    c.t.away = None;
+                }
+                "Stop" => {
+                    c.t.heard = true;
+                    c.in_turn = false;
+                    if c.watch == Some(Watch::AfterTurn) {
+                        c.watch = Some(Watch::Until(Instant::now() + seen));
+                    }
+                    c.t.away = None;
+                }
+                "SessionEnd" => {
+                    c.t.heard = true;
+                    c.in_turn = false;
+                    c.watch = None;
+                    c.t.away = Some(state::AWAY_ENDED.into());
+                }
+                "ToolCall" => {
+                    // A tool call after a push made while no turn ran: a turn runs.
+                    if matches!(c.watch, Some(Watch::Until(_))) {
+                        c.watch = None;
+                    }
+                    c.t.away = None;
+                }
+                _ => return,
+            }
+            let after = (c.t.heard, c.t.away.clone());
+            let first = !before.0 && after.0;
+            if before.1 != after.1 {
+                self.changed(&mut w);
+            }
+            ((before != after).then(|| after.clone()), (before.1 != after.1 || first).then_some((before.1, after.1, first)))
+        };
+        if let Some((heard, away)) = persist {
+            if let Err(e) = state::mark_thread(&self.home, thread, heard, away.as_deref()) {
+                log(&format!("cannot update threads.json: {e}"));
+            }
+        }
+        match came {
+            Some((_, Some(_), _)) if event == "SessionEnd" => {
+                log(&format!("codex thread {thread}: its session ended; away until it runs a turn"))
+            }
+            Some((Some(_), None, _)) => log(&format!("codex thread {thread}: a turn ran; it takes messages again")),
+            Some((_, _, true)) => log(&format!("codex thread {thread}: its hooks are heard")),
+            _ => {}
+        }
+    }
+
+    /// A push to a thread whose hooks are heard that no turn followed in time: Codex ended its session without saying
+    /// so. The thread is away (`unseen`) until it runs a turn.
+    fn watch_pushes(&self) {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let now = Instant::now();
+            let gone: Vec<String> = {
+                let mut w = lock(&self.w);
+                let mut gone = Vec::new();
+                for (t, c) in w.codex.iter_mut() {
+                    if matches!(c.watch, Some(Watch::Until(at)) if now >= at) {
+                        c.watch = None;
+                        c.in_turn = false;
+                        c.t.away = Some(state::AWAY_UNSEEN.into());
+                        gone.push(t.clone());
+                    }
+                }
+                if !gone.is_empty() {
+                    self.changed(&mut w);
+                }
+                gone
+            };
+            for t in gone {
+                if let Err(e) = state::mark_thread(&self.home, &t, true, Some(state::AWAY_UNSEEN)) {
+                    log(&format!("cannot update threads.json: {e}"));
+                }
+                log(&format!("codex thread {t}: no turn followed a message pushed to it; away until it runs a turn"));
+            }
+        }
+    }
+
     /// A Codex thread whose `codex queue` failed can no longer be woken from here.
     fn forget_thread(&self, thread: &str) {
         if let Err(e) = state::set_thread(&self.home, thread, None) {
@@ -575,6 +750,12 @@ impl Daemon {
             }
             "status" => {
                 answer(self.status());
+            }
+            "hook" => {
+                if let (Some(event), Some(session)) = (req["event"].as_str(), req["session"].as_str()) {
+                    self.codex_event(session, event);
+                }
+                answer(json!({"ok": true}));
             }
             "agent" => {
                 if let Some(session) = req["session"].as_str() {
@@ -633,12 +814,9 @@ impl Daemon {
         let w = lock(&self.w);
         let mut sessions: Vec<Value> =
             w.claude.keys().map(|s| json!({"session": s, "product": "claude-code", "agent": w.agents.get(s)})).collect();
-        sessions.extend(
-            w.codex
-                .keys()
-                .filter(|t| !w.claude.contains_key(*t))
-                .map(|t| json!({"session": t, "product": "codex", "agent": w.agents.get(t)})),
-        );
+        sessions.extend(w.codex.iter().filter(|(t, _)| !w.claude.contains_key(*t)).map(|(t, c)| {
+            json!({"session": t, "product": "codex", "agent": w.agents.get(t), "state": c.state()})
+        }));
         json!({"ok": true, "pid": std::process::id(), "version": crate::VERSION, "projects": projects, "sessions": sessions})
     }
 }

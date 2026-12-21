@@ -8,13 +8,17 @@
 //! - `mcp`: started by the product in every session; the agent tools on stdio (MCP).
 //! - `status`: what is running and connected, for a person.
 //! - `allow`: lets Claude Code or Codex run Asterism's tools without asking again (`join` already does).
+//! - `hook`: run by Codex for its hook events (hook.rs, 2d).
 //! - `uninstall [--forget]`: takes out what `join` put in.
 //!
-//! Everything lives in the state folder (`ASTERISM_HOME`, default `~/.asterism`); see `state.rs`.
+//! Everything lives in the state folder (`ASTERISM_HOME`, default `~/.asterism`; `--home PATH` before the command
+//! names another, as Codex's hooks do); see `state.rs`.
 
 mod allow;
+mod codexhooks;
 mod daemon;
 mod git;
+mod hook;
 mod http;
 mod join;
 mod local;
@@ -38,6 +42,7 @@ const USAGE: &str = "Usage:
   asterism allow [--client claude|codex]   (let the product run Asterism's tools without asking)
   asterism uninstall [--forget]            (take Asterism out of this computer; --forget: its credentials too)
   asterism mcp      (started by Claude Code or Codex)
+  asterism hook     (run by Codex for its hooks)
   asterism daemon   (started by the commands above when it is not running)";
 
 fn main() {
@@ -60,14 +65,23 @@ fn main() {
 }
 
 fn run() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let home = state::home();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--home PATH` before the command: the state folder, over ASTERISM_HOME (Codex's hooks name it this way).
+    let mut home = state::home();
+    if args.first().map(String::as_str) == Some("--home") && args.len() >= 2 {
+        let h = std::path::PathBuf::from(&args[1]);
+        home = std::path::absolute(&h).unwrap_or(h);
+        args.drain(..2);
+        // Programs started from here (the resident program) use the same folder.
+        std::env::set_var("ASTERISM_HOME", &home);
+    }
     match args.first().map(String::as_str) {
         Some("join") => join::run(&home, &args[1..]),
         Some("daemon") => daemon::run(home),
         Some("mcp") => mcp::run(home),
+        Some("hook") => hook::run(&home),
         Some("status") => status::run(&home),
-        Some("allow") => allow::run(&args[1..]),
+        Some("allow") => allow::run(&home, &args[1..]),
         Some("uninstall") => uninstall::run(&home, &args[1..]),
         Some("--version") | Some("version") => {
             println!("asterism {VERSION}");
