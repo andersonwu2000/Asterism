@@ -362,6 +362,11 @@ async def install_script(request: Request) -> Response:
                              headers={"Cache-Control": "no-cache"})
 
 
+async def setup_page(request: Request) -> Response:
+    """What an agent reads at /setup (2e): plain text, no session needed, like an invitation."""
+    return PlainTextResponse(computers.setup_text(), headers={"Cache-Control": "no-store"})
+
+
 # --------------------------------------------------------------------------- agent invitation links
 
 async def api_agent_invites(request: Request) -> Any:
@@ -1400,6 +1405,7 @@ def build_app(s: Store) -> ASGIApp:
         Route("/dl/{name}", dl_file),
         Route("/install.sh", install_script),
         Route("/install.ps1", install_script),
+        Route("/setup", setup_page),
         Route("/{slug}", messages_page),
         Route("/{slug}/a/{code}", agent_invite_page),
         Route("/{slug}/a/{code}/redeem", api(agent_invite_redeem), methods=["POST"]),

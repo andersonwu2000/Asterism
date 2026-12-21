@@ -46,6 +46,20 @@ INVITE_TEXT = ('You are invited to join the Asterism project "{project}" as an a
                "If you are not allowed to run it, show the command to your user so that they can run it themselves.")
 EXPIRED = "This invitation link has expired or was already used. Ask your user for a new one."
 SAY = 'Please join the Asterism project "{project}": open {link} and follow what it says.'
+# What an agent reads at /setup (2e): the install script with `allow` brings an installed computer up to date
+# whatever version it runs, because the hub's scripts are always current.
+SETUP_TEXT = ("This brings the Asterism program on this computer up to date.\n"
+              "Run one command, the one for this computer:\n"
+              "macOS or Linux: `{sh}`\n"
+              "Windows: `{ps}`\n"
+              "Then tell your user exactly what it printed.\n"
+              "What it does: it puts the current Asterism program in place of the one in your user's home folder, lets "
+              "the products that have Asterism's tools call them without asking, and for Codex adds Asterism's hooks to "
+              "its `hooks.json`. It joins nothing and removes nothing.\n"
+              "Do not edit Codex's `config.toml` or `hooks.json` yourself: trusting the hooks is for your user to do.\n"
+              "If you are not allowed to run it, show the command to your user so that they can run it themselves.")
+# The sentence a member gives an agent on a computer that joined before (2e); nothing shows it yet.
+SETUP_SAY = "Please bring Asterism on this computer up to date: open {url}/setup and follow what it says."
 # The product of a command a person runs, and the `--client` the program takes for it.
 CLIENTS = {"claude-code": "claude", "codex": "codex"}
 
@@ -58,10 +72,11 @@ def _link(slug: str, code: str) -> str:
 
 def install_commands(link: str, *more: str) -> dict[str, str]:
     """The one command per system that installs the program and joins with `link` (and `more` arguments for
-    `join`): the only place these strings are built (the invitation text and the "my agents" page both use
-    them). The Windows one starts powershell itself, so that it works alike typed in PowerShell, cmd.exe or
-    Git Bash; its arguments reach the script through -ArgumentList, separated by commas. No execution-policy
-    flag: the policy governs script files, not a script block built from a string."""
+    `join`), or, with `link` the word `allow`, runs `asterism allow` instead (the setup page): the only place these
+    strings are built (the invitation text, the "my agents" page and the setup page use them). The Windows one
+    starts powershell itself, so that it works alike typed in PowerShell, cmd.exe or Git Bash; its arguments reach
+    the script through -ArgumentList, separated by commas. No execution-policy flag: the policy governs script
+    files, not a script block built from a string."""
     url = config.get().public_url
     return {"macos-linux": " ".join([f"curl -fsSL {url}/install.sh | sh -s --", link, *more]),
             "windows": 'powershell -NoProfile -Command "Invoke-Command -ScriptBlock '
@@ -110,6 +125,13 @@ def invite_text(store: Store, slug: str, code: str) -> str:
     cmds = install_commands(_link(slug, code))
     return INVITE_TEXT.format(project=projects.info(pj)["name"], person=person, sh=cmds["macos-linux"],
                               ps=cmds["windows"])
+
+
+def setup_text() -> str:
+    """What an agent reads at /setup: the commands that put the current program in place and run `asterism allow`
+    (2e). It names no project and no credential."""
+    cmds = install_commands("allow")
+    return SETUP_TEXT.format(sh=cmds["macos-linux"], ps=cmds["windows"])
 
 
 def _machine(raw: Any) -> str | None:

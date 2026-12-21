@@ -155,7 +155,7 @@ pub fn stop_resident(info: &DaemonInfo) -> Result<(), String> {
 }
 
 /// The resident program, started if it does not answer. Two starters racing each start one; the second
-/// exits at once (it cannot take `daemon.lock`), and both find the winner in `daemon.json`.
+/// cannot take `daemon.lock` and exits once the winner answers, and both find the winner in `daemon.json`.
 ///
 /// A resident program older than this one is ended and this one's started in its place (an update put a
 /// new program in place while the old one ran). One of the same or a newer version is left alone: the `mcp`

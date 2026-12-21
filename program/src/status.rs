@@ -5,6 +5,10 @@ use crate::state;
 use serde_json::json;
 use std::path::Path;
 
+/// When nothing answers but `daemon.lock` is held, so that no new resident program can start (2e); in this one
+/// place, as its wording may still change.
+const HELD: &str = "The resident program does not answer, and another process still holds daemon.lock (a resident program that is ending or stuck); a new one starts once it lets go.";
+
 pub fn run(home: &Path) -> i32 {
     let code = connection(home);
     // Read only: whether each product has the tools, and whether it runs them without asking.
@@ -32,7 +36,11 @@ fn connection(home: &Path) -> i32 {
     let projects = state::load_projects(home);
     let got = local::running(home).and_then(|info| local::request(&info, json!({"op": "status"})).ok());
     let Some(st) = got else {
-        println!("The resident program is not running (it starts with the next agent session, or with `asterism join`).");
+        if crate::daemon::lock_held(home) {
+            println!("{HELD}");
+        } else {
+            println!("The resident program is not running (it starts with the next agent session, or with `asterism join`).");
+        }
         if projects.is_empty() {
             println!("This computer has not joined any project.");
         }

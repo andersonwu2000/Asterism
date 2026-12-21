@@ -71,15 +71,24 @@ pub fn start(home: PathBuf) {
 }
 
 /// Files of earlier updates: the program moved aside (on Windows a running file can be moved, not deleted,
-/// so it is removed once nothing runs from it any more) and an unfinished download.
+/// so it is removed once nothing runs from it any more) and an unfinished download; and the program the Windows
+/// install script moved aside (`asterism.old.<pid>.exe`), which that script clears only when it installs again.
 fn clean_leftovers(home: &Path) {
     let Ok(dir) = fs::read_dir(home.join("bin")) else { return };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("asterism") && (name.contains(".old-") || name.ends_with(".new")) {
+        let ours = name.starts_with("asterism") && (name.contains(".old-") || name.ends_with(".new"));
+        if ours || moved_aside_by_script(&name) {
             let _ = fs::remove_file(e.path());
         }
     }
+}
+
+/// `asterism.old.<pid>.exe`, as install.ps1 names the program it moves out of the way.
+fn moved_aside_by_script(name: &str) -> bool {
+    name.strip_prefix("asterism.old.")
+        .and_then(|rest| rest.strip_suffix(".exe"))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn last_acted(home: &Path) -> Option<String> {

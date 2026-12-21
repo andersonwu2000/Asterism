@@ -176,7 +176,20 @@ pub fn run(home: PathBuf) -> i32 {
     // One per state folder: the lock is released by the system when this process ends, however it ends.
     match take_lock(&home) {
         Ok(true) => {}
-        Ok(false) => return 0, // another one runs
+        Ok(false) => {
+            // Another one runs, normally: the winner of a race between two starters writes daemon.json at once. A
+            // holder that does not answer keeps every new one from starting, and that must not go without a trace
+            // in daemon.log (a starter used to leave without a word, so minutes without a resident program could
+            // not be told apart from no starter at all).
+            match wait_for_holder(&home, HOLDER_WAIT) {
+                Holder::Answers => return 0,
+                Holder::LetGo => {} // this one is the resident program after all
+                Holder::Silent => {
+                    log(LOCK_HELD);
+                    return 0;
+                }
+            }
+        }
         Err(e) => {
             log(&format!("cannot lock daemon.lock: {e}"));
             return 1;
@@ -253,6 +266,42 @@ static LOCK: Mutex<Option<fs::File>> = Mutex::new(None);
 /// This program's port and token, to write `daemon.json` again after an update that did not happen.
 static ME: OnceLock<(u16, String)> = OnceLock::new();
 
+/// How long a starter that cannot take `daemon.lock` waits for the holder to answer `hello`.
+const HOLDER_WAIT: Duration = Duration::from_secs(5);
+/// The line of `daemon.log` when it does not answer; in this one place, as its wording may still change.
+const LOCK_HELD: &str =
+    "daemon.lock is held by another process, but no resident program answers; a new one cannot start until it is let go";
+
+/// What a starter that could not take `daemon.lock` found while it waited.
+enum Holder {
+    /// A resident program answers `hello`: this starter leaves.
+    Answers,
+    /// Nobody answered and the lock was let go: this starter holds it now.
+    LetGo,
+    /// Neither, within the wait.
+    Silent,
+}
+
+/// Wait up to `within` for the holder of `daemon.lock` to answer `hello`, and meanwhile try the lock again: the
+/// system frees an ended program's lock when it gets to it, and `status` holds it for an instant. `hello` is asked
+/// first each time, so that a holder that answers is never taken over (the loser of a race leaves once the winner
+/// answers).
+fn wait_for_holder(home: &Path, within: Duration) -> Holder {
+    let end = Instant::now() + within;
+    loop {
+        if local::running(home).is_some() {
+            return Holder::Answers;
+        }
+        if matches!(take_lock(home), Ok(true)) {
+            return Holder::LetGo;
+        }
+        if Instant::now() >= end {
+            return Holder::Silent;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Ok(false): another resident program holds the lock.
 pub fn take_lock(home: &Path) -> std::io::Result<bool> {
     let f = OpenOptions::new().create(true).truncate(false).write(true).open(home.join("daemon.lock"))?;
@@ -268,6 +317,20 @@ pub fn take_lock(home: &Path) -> std::io::Result<bool> {
 
 pub fn release_lock() {
     lock(&LOCK).take();
+}
+
+/// Whether another process holds `daemon.lock` (for `status`). The lock is tried on a handle of its own and let go
+/// at once: a program that only looks must never keep a resident program from starting.
+pub fn lock_held(home: &Path) -> bool {
+    let Ok(f) = OpenOptions::new().read(true).open(home.join("daemon.lock")) else { return false };
+    match f.try_lock() {
+        Ok(()) => {
+            let _ = f.unlock();
+            false
+        }
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(_)) => false,
+    }
 }
 
 pub fn write_daemon_again(home: &Path) {

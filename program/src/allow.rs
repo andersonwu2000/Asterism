@@ -4,7 +4,8 @@
 //!
 //! `join` does this for the product it hooks, whoever runs it: the person agreed to it when they made the
 //! invitation link. `asterism allow` does it again on request (a repair); for Codex it also puts Asterism's hooks
-//! into Codex's `hooks.json` again (codexhooks.rs, 2d).
+//! into Codex's `hooks.json` again (codexhooks.rs, 2d). The install script ends with it on the server's setup page
+//! (2e), so it also makes sure the resident program is this program's own version, as `join` does.
 
 use serde_json::Value;
 use std::fs;
@@ -56,20 +57,29 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
         [one] => one.strip_prefix("--client="),
         _ => Some(""),
     };
-    let products: Vec<&str> = match client {
-        None => ["claude", "codex"].into_iter().filter(|p| added(p)).collect(),
-        Some("claude") => vec!["claude"],
-        Some("codex") => vec!["codex"],
-        Some(_) => {
-            eprintln!("Usage: asterism allow [--client claude|codex]");
-            return 2;
+    if !matches!(client, None | Some("claude") | Some("codex")) {
+        eprintln!("Usage: asterism allow [--client claude|codex]");
+        return 2;
+    }
+    let mut code = 0;
+    // Every command the install script can end with must replace an older resident program, or the old one goes on
+    // running with the faults the new one fixed. Before any product is looked at, and also when none has the tools:
+    // bringing the program up to date is what the setup page is for. A computer that joined nothing has nothing for
+    // a resident program to do.
+    if !crate::state::load_projects(home).is_empty() {
+        if let Err(e) = crate::local::ensure_daemon(home) {
+            println!("The resident program could not be started: {e}.");
+            code = 1;
         }
+    }
+    let products: Vec<&str> = match client {
+        Some(one) => vec![one],
+        None => ["claude", "codex"].into_iter().filter(|p| added(p)).collect(),
     };
     if products.is_empty() {
         println!("Asterism's tools are not added to Claude Code or Codex, so nothing was changed; run `asterism join` first.");
         return 1;
     }
-    let mut code = 0;
     for p in products {
         if !added(p) {
             println!("Asterism's tools are not added to {}, so nothing was changed; run `asterism join` first.", display(p));
