@@ -20,9 +20,10 @@ pub const EVENTS: [&str; 3] = ["UserPromptSubmit", "Stop", "SessionEnd"];
 const TIMEOUT_S: u64 = 3;
 
 /// Said by `join` (and `allow`) once the hooks are in place. For the person; word for word from the contract.
-pub const TRUST: &str = "Codex will ask you to review and trust three hooks of Asterism (UserPromptSubmit, Stop, \
-SessionEnd). They tell Asterism when Codex has put this conversation to sleep, so that messages wait for it instead of \
-piling up. Until you trust them nothing changes.";
+pub const TRUST: &str = "Asterism added three hooks to Codex (UserPromptSubmit, Stop, SessionEnd). They tell Asterism \
+when Codex has put a conversation to sleep, so that messages wait for it instead of piling up. Codex runs them only once \
+you trust them, and the Codex app does not ask by itself: run `codex` once in a terminal and choose \"Trust all and \
+continue\", or run `/hooks` in Codex. Until then nothing changes.";
 
 pub fn path() -> PathBuf {
     crate::allow::codex_dir().join("hooks.json")
