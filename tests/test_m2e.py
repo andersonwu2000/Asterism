@@ -184,6 +184,30 @@ def test_a_start_that_finds_the_lock_held_and_nobody_answering_says_so(exe, v, h
                 p.kill()
 
 
+def test_a_starter_goes_on_when_the_lock_is_let_go_while_it_waits(exe, v, home):
+    """The lock may be let go a moment late (the system frees an ended program's lock when it gets to it, and `status`
+    holds it for an instant to see whether it is held): a starter that is already waiting takes it and stays, instead
+    of leaving the computer without a resident program until the next starter comes."""
+    join(exe, home, v, "--client", "none")
+    end_resident(home)
+    log = home / "daemon.log"
+    before = log.read_text(encoding="utf-8", errors="replace").count("daemon.lock")
+    f = hold_lock(home)
+    p = subprocess.Popen([str(exe), "daemon"], env=isolated(home), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1.5)
+        assert p.poll() is None, "it left before the holder could have answered"
+        f.close()
+        assert until(lambda: (daemon_info(home) or {}).get("pid") == p.pid, 10), "the waiting starter did not take over"
+        assert p.poll() is None
+        assert log.read_text(encoding="utf-8", errors="replace").count("daemon.lock") == before, "and that is no fault"
+    finally:
+        f.close()
+        if p.poll() is None:
+            p.kill()
+
+
 def test_the_resident_program_clears_what_the_install_script_moved_aside(exe, v, home):
     """The Windows install script moves a running program aside as asterism.old.<pid>.exe; two of them from November
     were still in a `bin` in December, because only the names of the program's own updates were cleared."""
